@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "equiq-llm"
+version = "1.0.0"
+description = "Permutation-Equivariant Quantum Cross-Hybrid Fine-Tuning for Memory-Constrained Edge Foundation Models"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [
+    {name = "EquiQ-LLM Research Team", email = "research@equiq-llm.org"}
+]
+keywords = ["quantum-machine-learning", "qml", "llm-fine-tuning", "pennylane", "pytorch", "edge-computing"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+]
+dependencies = [
+    "torch>=2.0.0",
+    "pennylane>=0.35.0",
+    "transformers>=4.38.0",
+    "datasets>=2.18.0",
+    "qiskit>=1.0.0",
+    "qiskit-ibm-runtime>=0.20.0",
+    "streamlit>=1.32.0",
+    "scikit-learn>=1.4.0",
+    "matplotlib>=3.8.0",
+    "seaborn>=0.13.0",
+    "pyyaml>=6.0.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/prathamsingh404/EquiQ-LLM"
+Repository = "https://github.com/prathamsingh404/EquiQ-LLM.git"
