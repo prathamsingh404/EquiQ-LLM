@@ -168,14 +168,4 @@ streamlit run dashboard/app.py
 
 ---
 
-## 6. University Viva Defense Q&A Guide
-
-**Q1: How do you prove this isn't fake simulation or mock matrices?**  
-*Answer:* Every single forward pass executes through PyTorch autograd wrapping PennyLane QNodes running exact statevector or density-matrix physics (`default.qubit` / `default.mixed`). The backbone is real pre-trained weights (`EleutherAI/gpt-neo-125m`) downloaded from HuggingFace Hub with `param.requires_grad = False`. Furthermore, `quantum/qpu_hardware_runner.py` transpiles the circuit into OpenQASM 3.0 native gates and includes a live Qiskit IBM Runtime (`SamplerV2`) bridge to real superconducting hardware.
-
-**Q2: Why does HPC-PQC suffer from barren plateaus while EquiQ-LLM does not?**  
-*Answer:* HPC-PQC assigns independent unconstrained parameters to every one of the $\binom{n}{2}$ two-qubit blocks. As proved by McClean and Cerezo, this generates the full exponential unitary group $\mathfrak{su}(2^n)$ of dimension $4^n - 1$. The gradient variance decays as $\mathcal{O}(2^{-n})$, which we proved empirically in `results/barren_plateau_variance.json` (variance collapses to $10^{-18}$ at 10 qubits). EquiQ-LLM enforces $S_n$ permutation equivariance via parameter tying, bounding the Lie algebra dimension to $\binom{n+3}{3}-1 = \Theta(n^3)$. This mathematically guarantees non-vanishing polynomial gradient variance $\Omega(1/\text{poly}(n))$.
-
-**Q3: How does EquiQ-LLM achieve $27\times$ parameter compression?**  
-*Answer:* In HPC-PQC at $n=6$ wires and $L=4$ layers, there are $\lfloor 6/2 \rfloor + \binom{6}{2} = 3 + 15 = 18$ blocks. Each block has $6L = 24$ parameters, totaling $18 \times 24 = 432$ quantum parameters. In EquiQ-LLM, all single-qubit rotations share $(\theta_{l,x}, \theta_{l,y})$ and all 15 pairs share $\theta_{l,zz}$. That is only $3$ parameters per layer, plus $1$ re-uploading scale $\alpha_l$, totaling $4 \times 4 = 16$ parameters. $432 / 16 = 27\times$ compression.
 
