@@ -1,0 +1,14 @@
+torch
+pennylane
+pennylane-lightning
+transformers
+datasets
+accelerate
+scikit-learn
+matplotlib
+seaborn
+pyyaml
+streamlit
+qiskit
+qiskit-ibm-runtime
+
