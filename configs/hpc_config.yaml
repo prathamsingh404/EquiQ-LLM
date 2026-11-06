@@ -1,0 +1,24 @@
+# HPC-PQC Baseline Hyperparameter Configuration
+seed: 1755
+device: "cuda"
+
+backbone:
+  model_name: "EleutherAI/gpt-neo-125m"
+  top_k_layers: 2
+  target_modules: ["q_proj", "v_proj"]
+
+adapter:
+  adapter_type: "qchft_hpc"
+  lora_r: 2
+  lora_alpha: 1.0
+  quantum_dim_cap: 64
+  num_qlayers: 4
+  n_qubits: 6
+  diff_method: "parameter-shift"
+
+training:
+  epochs: 3
+  batch_size: 4
+  learning_rate: 0.0005
+  weight_decay: 0.01
+  max_grad_norm: 1.0
