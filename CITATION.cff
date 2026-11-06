@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use EquiQ-LLM in your research, please cite it as below."
+authors:
+  - family-names: "Singh"
+    given-names: "Pratham"
+title: "EquiQ-LLM: Permutation-Equivariant Quantum Cross-Hybrid Fine-Tuning for Memory-Constrained Edge Foundation Models"
+version: 1.0.0
+date-released: 2026-05-15
+url: "https://github.com/prathamsingh404/EquiQ-LLM"
