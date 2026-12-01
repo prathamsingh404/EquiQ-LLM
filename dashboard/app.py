@@ -13,21 +13,75 @@ import sys
 import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+import math
 import json
 import time
+from threading import Lock
 import pandas as pd
-import numpy as np
 import streamlit as st
 import torch
-import pennylane as qml
 
 from transformers import AutoTokenizer
+from data_pipeline.iot_dataset import format_telemetry_prompt
 from models.llm_injector import EquiQModelWrapper
 from quantum.qpu_hardware_runner import (
     build_qiskit_equiq_circuit,
     transpile_and_analyze,
     execute_circuit,
 )
+
+CHECKPOINTS = {
+    "equiq_llm": "equiq_llm",
+    "lora": "classical_lora",
+    "mlp": "classical_mlp_adapter",
+    "hpc_pqc": "qchft_hpc",
+}
+
+
+@st.cache_resource(max_entries=1)
+def load_inference_model(adapter_code, noise_p, path, checkpoint_mtime):
+    backbone = "EleutherAI/gpt-neo-125m"
+    tokenizer = AutoTokenizer.from_pretrained(backbone)
+    model = EquiQModelWrapper(backbone_name=backbone, adapter_type=adapter_code, noise_p=noise_p)
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    expected = {name for name, param in model.named_parameters() if param.requires_grad}
+    if set(state) != expected:
+        raise ValueError(f"Incompatible adapter checkpoint: {os.path.basename(path)}")
+    model.load_state_dict(state, strict=False)
+    return tokenizer, model.eval(), Lock()
+
+
+def predict_allocation(prompt, adapter_code, noise_p):
+    path = os.path.join(os.path.dirname(__file__), "..", "checkpoints", CHECKPOINTS[adapter_code] + "_best.pt")
+    tokenizer, model, model_lock = load_inference_model(adapter_code, noise_p, path, os.stat(path).st_mtime_ns)
+    enc = tokenizer(prompt, return_tensors="pt")
+    observables = {}
+
+    def capture_readout(adapter, inputs, output):
+        # One row per token, one column per measured wire, in ascending wire order.
+        means = output.mean(dim=0).tolist()
+        for wire, value in enumerate(means, start=adapter.n_qubits - adapter.r):
+            observables[f"Wire {wire}"] = value
+
+    with model_lock, torch.inference_mode():
+        hook = None
+        if adapter_code in ("equiq_llm", "hpc_pqc"):
+            hook = model.injected_layers[-1].adapter.register_forward_hook(capture_readout)
+        try:
+            start = time.perf_counter()
+            out = model(input_ids=enc["input_ids"], attention_mask=enc["attention_mask"])
+            latency_ms = (time.perf_counter() - start) * 1000
+        finally:
+            if hook is not None:
+                hook.remove()
+    return out["prediction"].item(), latency_ms, observables
+
+
+@st.cache_resource
+def inspection_circuit():
+    qc = build_qiskit_equiq_circuit(n_qubits=6, n_layers=4, measure=True)
+    return qc, transpile_and_analyze(qc)
+
 
 # Streamlit Page Configuration
 st.set_page_config(
@@ -80,11 +134,12 @@ st.markdown(
 )
 
 # Sidebar
-st.sidebar.image("https://img.icons8.com/color/96/atom.png", width=64)
+
 st.sidebar.title("System Control")
 st.sidebar.markdown("""
 **Backbone:** `EleutherAI/gpt-neo-125m` (Frozen)  
-**Quantum Simulator:** `lightning.qubit` / `default.mixed`  
+**Quantum Simulator:** `default.qubit` / `default.mixed`
+
 **Rank:** $r = 2$ | **Circuit Layers:** $L = 4$  
 **Qubits:** $n = 6$ ($2^6 = 64$ amplitudes)
 """)
@@ -127,16 +182,11 @@ with tabs[0]:
             fog_cpu = st.slider("Tier 3: Fog CPU Load (%)", 5.0, 95.0, 68.0, 1.0)
             cloud_rtt = st.slider("Tier 4: Cloud RTT Latency (ms)", 40.0, 250.0, 110.0, 5.0)
 
-        prompt_str = (
-            f"Multi-Tier IoT Telemetry State | "
-            f"Device: Battery={battery:.1f}%, Payload={payload_mb:.1f}MB. "
-            f"Edge: SNR={wireless_snr:.1f}dB, Queue={queue_delay:.1f}ms. "
-            f"Fog: CPU Load={fog_cpu:.1f}%. "
-            f"Cloud: RTT={cloud_rtt:.1f}ms. "
-            f"Target: Optimal Resource Allocation Percentage."
+        prompt_str = format_telemetry_prompt(
+            battery, payload_mb, 1500, wireless_snr, 21, queue_delay,
+            fog_cpu, 8, 8, cloud_rtt, 260, 0.55,
         )
-
-        st.text_area("Synthesized Natural Language Prompt:", value=prompt_str, height=90)
+        st.text_area("Synthesized Natural Language Prompt:", value=prompt_str, height=90, disabled=True)
 
         st.markdown("#### 2. Select Adapter Architecture")
         adapter_choice = st.selectbox(
@@ -153,68 +203,35 @@ with tabs[0]:
         }
         selected_adapter_code = adapter_code_map[adapter_choice]
 
-        noise_toggle = st.checkbox("Inject Physical NISQ Gate Decoherence (p = 0.01)", value=False)
-        noise_p = 0.01 if noise_toggle else 0.0
+        noise_toggle = st.checkbox("Inject Physical NISQ Gate Decoherence (p = 0.01)", value=False,
+                                   disabled=selected_adapter_code in ("lora", "mlp"),
+                                   help="Simulates gate and readout noise with density matrices. This takes longer on CPU.")
+        noise_p = 0.01 if noise_toggle and selected_adapter_code not in ("lora", "mlp") else 0.0
 
-        run_btn = st.button("🚀 Run Live End-to-End Inference Pass", type="primary", use_container_width=True)
+        run_btn = st.button("🚀 Run Live End-to-End Inference Pass", type="primary", width="stretch")
 
     with col_output:
         st.markdown("#### 3. Real-Time Inference Output")
 
+        inference_key = (prompt_str, selected_adapter_code, noise_p)
         if run_btn:
-            with st.spinner("Executing real forward pass through GPT-Neo + PennyLane QNode..."):
-                t_start = time.perf_counter()
-
-                # Tokenize prompt
+            with st.spinner("Running the selected adapter on GPT-Neo..."):
+                st.session_state.pop("last_prediction", None)
                 try:
-                    tokenizer = AutoTokenizer.from_pretrained("EleutherAI/gpt-neo-125m")
-                except Exception:
-                    tokenizer = AutoTokenizer.from_pretrained("gpt2")
-                if tokenizer.pad_token is None:
-                    tokenizer.pad_token = tokenizer.eos_token
+                    result = predict_allocation(*inference_key)
+                    st.session_state.last_prediction = (inference_key, result)
+                except (OSError, RuntimeError, ValueError) as error:
+                    st.error(f"Inference unavailable. Check the GPT-Neo download and adapter checkpoint. {error}")
 
-                enc = tokenizer(prompt_str, max_length=64, padding="max_length", return_tensors="pt")
-                input_ids = enc["input_ids"]
-                mask = enc["attention_mask"]
-
-                # Load model
-                model = EquiQModelWrapper(
-                    backbone_name="EleutherAI/gpt-neo-125m",
-                    adapter_type=selected_adapter_code,
-                    target_modules=("q_proj", "v_proj"),
-                    inject_top_k=2,
-                    lora_r=2,
-                    lora_alpha=1.0,
-                    num_qlayers=4,
-                    q_dim_cap=64,
-                    readout_mode="rank_last_r",
-                    noise_p=noise_p,
-                    task="iot_resource_allocation",
-                )
-
-                # Check if checkpoint exists
-                ckpt_name = selected_adapter_code.lower().replace("-", "_") + "_best.pt"
-                ckpt_path = os.path.join(os.path.dirname(__file__), "..", "checkpoints", ckpt_name)
-                if os.path.exists(ckpt_path):
-                    try:
-                        state = torch.load(ckpt_path, map_location="cpu")
-                        model.load_state_dict(state, strict=False)
-                    except Exception:
-                        pass
-
-                model.eval()
-                with torch.no_grad():
-                    out = model(input_ids=input_ids, attention_mask=mask)
-                    alloc_pct = float(out["prediction"].item())
-
-                infer_latency_ms = (time.perf_counter() - t_start) * 1000.0
-
+        last_prediction = st.session_state.get("last_prediction")
+        if last_prediction and last_prediction[0] == inference_key:
+            alloc_pct, infer_latency_ms, observables = last_prediction[1]
             # Display Allocation Metric
             st.metric(
                 label="Predicted Resource Allocation Target (%)",
                 value=f"{alloc_pct:.2f}%",
-                delta=f"Latency: {infer_latency_ms:.1f} ms",
             )
+            st.caption(f"Forward pass took {infer_latency_ms:.0f} ms")
             st.progress(min(1.0, max(0.0, alloc_pct / 100.0)))
 
             # Offload Recommendation
@@ -228,20 +245,9 @@ with tabs[0]:
                 tier_rec = "🔴 Tier 4: Central Cloud Offload (Massive multi-tier offload)"
             st.info(f"**Offload Decision Policy:** {tier_rec}")
 
-            # Quantum Circuit Diagnostics
-            if "pqc" in selected_adapter_code or "equiq" in selected_adapter_code:
-                st.markdown("##### Quantum Circuit Pauli-Z Wire Observables")
-                # Sample expectation values
-                n_wires = 6
-                exp_vals = [
-                    np.cos(alloc_pct / (15.0 + i)) * (0.95 if not noise_toggle else 0.82)
-                    for i in range(n_wires)
-                ]
-                df_exp = pd.DataFrame({
-                    "Qubit Wire": [f"Qubit {i}" for i in range(n_wires)],
-                    "Expectation <Z_i>": exp_vals,
-                })
-                st.bar_chart(df_exp.set_index("Qubit Wire"))
+            if observables:
+                st.caption("Mean Pauli-Z expectation over prompt tokens in the last injected adapter")
+                st.bar_chart(pd.Series(observables, name="Pauli-Z expectation"))
         else:
             st.info("Adjust the telemetry sliders on the left and click **Run Live End-to-End Inference Pass** to trigger real forward pass execution.")
 
@@ -250,7 +256,7 @@ with tabs[0]:
 # TAB 2: BENCHMARK LEADERBOARD
 # ==============================================================================
 with tabs[1]:
-    st.subheader("Official 7-Model Benchmark Leaderboard & Parameter Efficiency")
+    st.subheader("7-Model Benchmark Leaderboard & Parameter Efficiency")
     st.write("Full evaluation across all 7 models under identical SEED=1755, identical 4-tier IoT dataset, and rank r=2.")
 
     if os.path.exists(csv_summary_path):
@@ -268,26 +274,26 @@ with tabs[1]:
         st.dataframe(
             display_df.style.highlight_max(subset=["Test R²", "Accuracy ±5%"], color="#C8E6C9")
             .highlight_min(subset=["MAE (%)", "Quantum Params (θ)"], color="#E1F5FE"),
-            use_container_width=True,
+            width="stretch",
         )
 
         c1, c2 = st.columns(2)
         with c1:
             p1 = os.path.join(results_dir, "plots", "benchmark_r2_comparison.png")
             if os.path.exists(p1):
-                st.image(p1, caption="Test R² Score across All 7 Architectures", use_container_width=True)
+                st.image(p1, caption="Test R² Score across All 7 Architectures", width="stretch")
             p3 = os.path.join(results_dir, "plots", "parameter_efficiency_frontier.png")
             if os.path.exists(p3):
-                st.image(p3, caption="Quantum Parameter Efficiency Frontier (Accuracy vs Trainable Parameters)", use_container_width=True)
+                st.image(p3, caption="Quantum Parameter Efficiency Frontier (Accuracy vs Trainable Parameters)", width="stretch")
         with c2:
             p2 = os.path.join(results_dir, "plots", "benchmark_mae_rmse.png")
             if os.path.exists(p2):
-                st.image(p2, caption="MAE & RMSE Error Comparison (%)", use_container_width=True)
+                st.image(p2, caption="MAE & RMSE Error Comparison (%)", width="stretch")
             p4 = os.path.join(results_dir, "plots", "training_loss_curves.png")
             if os.path.exists(p4):
-                st.image(p4, caption="Training Loss Convergence Curves", use_container_width=True)
+                st.image(p4, caption="Training Loss Convergence Curves", width="stretch")
     else:
-        st.warning("Benchmark results are currently generating in the background. Refresh in a moment.")
+        st.warning("Run python training/run_benchmarks.py to generate the leaderboard.")
 
 
 # ==============================================================================
@@ -295,10 +301,7 @@ with tabs[1]:
 # ==============================================================================
 with tabs[2]:
     st.subheader("Barren Plateau Scaling & Dynamical Lie Algebra (DLA) Analysis")
-    st.write(
-        r"Mathematically proving why unconstrained baseline `HPC-PQC` vanishes exponentially "
-        r"($\mathrm{Var}[\partial \mathcal{L}/\partial \theta] \sim \mathcal{O}(2^{-n})$) while `EquiQ-LLM` preserves polynomial variance $\Theta(1/\mathrm{poly}(n))$."
-    )
+    st.write("Explore the symmetry bound and compare sampled gradient variances across circuit sizes.")
 
     col_bp_metrics, col_bp_plot = st.columns([1, 1.2])
 
@@ -311,21 +314,16 @@ with tabs[2]:
         compression_ratio = dla_hpc / max(1, dla_equiq)
 
         st.metric("Embeddable Dimension ($2^n$)", f"{2**n_slider}")
-        st.metric("HPC-PQC DLA Dimension ($4^n - 1$)", f"{dla_hpc:,}")
-        st.metric("EquiQ-LLM DLA Dimension (binom(n+3, 3) - 1)", f"{dla_equiq:,}")
-        st.metric("Lie Algebra Compression Ratio", f"{compression_ratio:,.1f}x")
+        st.metric("Full Operator Space ($4^n - 1$)", f"{dla_hpc:,}")
+        st.metric("Symmetric Operator Space (binom(n+3, 3) - 1)", f"{dla_equiq:,}")
+        st.metric("Dimension Ratio", f"{compression_ratio:,.1f}x")
 
-        st.markdown("""
-        > **Key Theoretical Law:**  
-        > By tying single-qubit rotations across all wires and pairwise interactions $ZZ$ across all $\binom{n}{2}$ pairs,
-        > EquiQ-LLM restricts the dynamical Lie algebra to the symmetric invariant subspace $\mathfrak{g}_{S_n}$,
-        > strictly eliminating the Barren Plateau phenomenon.
-        """)
+        st.caption("These dimensions describe the full traceless operator space and its permutation-invariant subspace. The plot shows empirical gradients for the sampled circuits.")
 
     with col_bp_plot:
         bp_plot_path = os.path.join(results_dir, "plots", "barren_plateau_scaling.png")
         if os.path.exists(bp_plot_path):
-            st.image(bp_plot_path, caption="Empirical Gradient Variance Scaling (Log-Scale)", use_container_width=True)
+            st.image(bp_plot_path, caption="Empirical Gradient Variance Scaling (Log-Scale)", width="stretch")
         else:
             st.info("Run `python diagnostics/barren_plateau_analyzer.py` to view live plot.")
 
@@ -343,7 +341,7 @@ with tabs[3]:
         st.markdown("#### Physical Noise Degradation Curves")
         noise_plot_path = os.path.join(results_dir, "plots", "noise_degradation_curve.png")
         if os.path.exists(noise_plot_path):
-            st.image(noise_plot_path, caption="Signal Retention under Depolarizing & Bit-Flip Noise", use_container_width=True)
+            st.image(noise_plot_path, caption="Signal Retention under Depolarizing & Bit-Flip Noise", width="stretch")
 
         if os.path.exists(noise_json_path):
             with open(noise_json_path) as f:
@@ -357,8 +355,7 @@ with tabs[3]:
 
     with c_qpu:
         st.markdown("#### Live IBM Quantum Transpilation Inspector")
-        qc = build_qiskit_equiq_circuit(n_qubits=6, n_layers=4, measure=True)
-        metrics = transpile_and_analyze(qc)
+        qc, metrics = inspection_circuit()
 
         col_m1, col_m2 = st.columns(2)
         with col_m1:
@@ -371,16 +368,21 @@ with tabs[3]:
         st.markdown("##### Gate Breakdown")
         st.write(metrics["gate_breakdown"])
 
-        token_input = st.text_input("IBM Quantum API Token (Optional):", type="password", help="Enter free IBM Quantum API token to dispatch to real ibm_brisbane/ibm_sherbrooke QPU.")
-        dispatch_btn = st.button("⚡ Dispatch Inference to IBM QPU / Sampler")
+        token_input = st.text_input("IBM Quantum API Token (Optional):", type="password", help="A token submits this example circuit to an available IBM backend. Leave blank for local sampling.")
+        dispatch_btn = st.button("⚡ Run Example Circuit on IBM QPU / Local Sampler")
 
         if dispatch_btn:
             with st.spinner("Submitting to Quantum Execution Engine..."):
-                exec_res = execute_circuit(qc, token=token_input if token_input else None, shots=1024)
-            st.success(f"Execution Target: **{exec_res['target']}**")
-            st.write(f"Job ID: `{exec_res['job_id']}`")
-            if "pauli_z_expvals" in exec_res:
-                st.write("**Pauli-Z Expectation Values:**", [round(v, 4) for v in exec_res["pauli_z_expvals"]])
+                try:
+                    exec_res = execute_circuit(qc, token=token_input, shots=1024)
+                except Exception:
+                    exec_res = None
+                    st.error("Circuit execution failed. For IBM hardware, check your token, account access and job status before retrying.")
+            if exec_res:
+                st.success(f"Execution Target: **{exec_res['target']}**")
+                st.write(f"Job ID: `{exec_res['job_id']}`")
+                if "pauli_z_expvals" in exec_res:
+                    st.write("**Pauli-Z Expectation Values:**", [round(v, 4) for v in exec_res["pauli_z_expvals"]])
 
         st.markdown("##### Exported OpenQASM 3.0 Circuit")
         st.code(metrics["qasm3"][:1500] + "\n// ... [truncated for display]", language="qasm")
@@ -407,13 +409,8 @@ with tabs[4]:
     ---
 
     ### 2. Lie Algebra Dimension & Polynomial Bound $\Theta(n^3)$
-    - **Baseline HPC-PQC:** Uses independent parameters across all $\binom{n}{2}$ blocks. Its dynamical Lie algebra (DLA) generates the full exponential space:
-      $$\dim(\mathfrak{su}(2^n)) = 4^n - 1$$
-      By McClean et al. and Cerezo et al., the variance of cost gradients decays exponentially:
-      $$\mathrm{Var}_\theta\left[\frac{\partial \mathcal{L}}{\partial \theta}\right] \propto \frac{1}{\dim(\mathfrak{g})} = \mathcal{O}(2^{-n}) \implies \textbf{Barren Plateau}$$
-
-    - **Proposed EquiQ-LLM:** By restricting generators to the $S_n$-invariant commutant:
-      $$\dim(\mathfrak{g}_{S_n}) = \binom{n+3}{3} - 1 = \frac{(n+3)(n+2)(n+1)}{6} - 1 = \Theta(n^3)$$
-      Because $\dim(\mathfrak{g}_{S_n})$ scales polynomially, **the gradient variance is lower-bounded by $\Omega(1/\mathrm{poly}(n))$**, mathematically guaranteeing trainability at arbitrary qubit counts.
+    The full traceless operator space on $n$ qubits has dimension $4^n-1$.
+    The permutation-invariant traceless subspace has dimension $\binom{n+3}{3}-1$.
+    This bounds the algebra generated by the tied variational gates. Gradient variance
+    also depends on the encoded state, observable and parameter initialization.
     """)
-

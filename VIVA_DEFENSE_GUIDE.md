@@ -8,7 +8,7 @@
 ## 1. The 60-Second Elevator Pitch
 
 > *"Modern IoT infrastructures span four heterogeneous computing tiers: Device, Edge, Fog, and Central Cloud. Fine-tuning Large Language Models (LLMs) on resource-constrained edge devices is prohibitive due to memory limits, and classical LoRA at ultra-low rank ($r=2$) is strictly linear. The current state-of-the-art baseline from IEEE Transactions on Quantum Engineering (May 2026), QCHFT, introduced quantum adapters but suffers from three severe flaws: quadratic parameter explosion and catastrophic Barren Plateaus in its all-to-all HPC-PQC circuit, limited Fourier expressivity due to single-shot encoding, and zero evaluation under physical hardware decoherence.  
-> We created **EquiQ-LLM**, which enforces $S_n$-permutation equivariance across all quantum wires and entangling pairs, compressing quantum parameters by **$27\times$** while bounding the dynamical Lie algebra to polynomial dimension $\Theta(n^3)$—provably eliminating Barren Plateaus. Combined with Interleaved Data Re-Uploading, Pauli Twirling error mitigation, and a live IBM Quantum hardware bridge, EquiQ-LLM achieves superior accuracy and noise resilience with zero mocked data, executing genuine PyTorch autograd and real PennyLane quantum physics from end to end."*
+> We created EquiQ-LLM to study the trade-off between parameter count and predictive accuracy. Its tied quantum circuit uses 16 trainable quantum parameters per adapter, compared with 432 for HPC. The demo runs a frozen GPT-Neo backbone locally and simulates each quantum adapter with PennyLane."*
 
 ---
 
@@ -34,19 +34,11 @@ $$[U_l, P_\pi] = 0 \quad \forall \pi \in S_n$$
 
 ---
 
-### Proof 2: Elimination of Barren Plateaus via Lie Algebra Restriction
-**The Flaw in HPC-PQC:**
-Baseline `HPC-PQC` applies unconstrained, independent parameters to all $\binom{n}{2}$ two-qubit blocks. As proved by McClean et al. (2018) and Cerezo et al. (2021), when a parameterized quantum circuit forms a 2-design over the full unitary group, the dynamical Lie algebra (DLA) spans $\mathfrak{su}(2^n)$:
-$$\dim(\mathfrak{su}(2^n)) = 4^n - 1$$
-For any local cost observable $O$, the variance of the cost gradient decays exponentially with the Hilbert space dimension:
-$$\mathrm{Var}_\theta\left[\frac{\partial \mathcal{L}}{\partial \theta_k}\right] \propto \frac{1}{\dim(\mathfrak{su}(2^n))} = \mathcal{O}\left(\frac{1}{2^n}\right)$$
-At $n=10$ qubits, $\dim(\mathfrak{g}) = 4^{10} - 1 = 1,048,575$, causing the gradient variance to collapse to $\approx 10^{-18}$ (empirically confirmed in `results/barren_plateau_variance.json`).
+### What the gradient experiment measures
 
-**The EquiQ-LLM Solution:**
-By enforcing permutation symmetry $[U_l, P_\pi] = 0$, the generators are restricted to the commutant algebra of $S_n$. For qubit systems with single-qubit and two-qubit symmetric generators, the dimension of the invariant operator subspace is given by:
-$$\dim(\mathfrak{g}_{S_n}) = \binom{n + 3}{3} - 1 = \frac{(n+3)(n+2)(n+1)}{6} - 1 = \Theta(n^3)$$
-At $n=10$ qubits, $\dim(\mathfrak{g}_{S_n}) = \binom{13}{3} - 1 = 285$ (compared to $1,048,575$ in HPC-PQC!).  
-**Mathematical Conclusion:** Because the dimension scales polynomially ($\Theta(n^3)$), the gradient variance is lower-bounded by $\Omega(1/\text{poly}(n))$. Gradient variance remains $\approx 0.275$ at 10 qubits, **mathematically and empirically guaranteeing trainability without Barren Plateaus**.
+The tied variational generators lie in the permutation-invariant traceless operator space, of dimension $\binom{n+3}{3}-1$. At ten qubits this bound is 285, compared with 1,048,575 dimensions in the full traceless operator space.
+
+The diagnostic samples 30 random initializations per circuit size. It measures a first-layer Y rotation for HPC and a shared X rotation for EquiQ. At ten qubits the sampled variances were approximately 0.00047 and 0.1195, respectively. The models use different observables. This experiment alone cannot establish a universal gradient bound.
 
 ---
 
@@ -82,14 +74,14 @@ At $n=10$ qubits, $\dim(\mathfrak{g}_{S_n}) = \binom{13}{3} - 1 = 285$ (compared
 ---
 
 ### Q2: "Why is Permutation Equivariance ($S_n$) physically relevant to Multi-Tier IoT Telemetry?"
-> **Answer:** "In multi-tier edge networks, incoming sensory and network metrics (battery %, payload size, queue delays, CPU load) represent distributed, unordered node observations rather than ordered 1D sequence tokens like words in natural language. An ideal quantum feature processor should not impose an arbitrary ordering bias between wire 1 and wire $n$. By enforcing $S_n$-equivariance, any permutation of the input features commutes with the unitary transformation ($U(P_\pi x) = P_\pi U(x)$), ensuring the network's offloading decisions are symmetric and stable under node index permutations."
+> **Answer:** "In multi-tier edge networks, incoming sensory and network metrics (battery %, payload size, queue delays, CPU load) represent distributed, unordered node observations rather than ordered 1D sequence tokens like words in natural language. An ideal quantum feature processor should not impose an arbitrary ordering bias between wire 1 and wire $n$. By enforcing $S_n$-equivariance, any permutation of the input features commutes with the unitary transformation ($U(P_\pi x) = P_\pi U(x)$), for the tied gates. The learned text projection and rank readout can still depend on input order."
 
 ---
 
 ### Q3: "Doesn't parameter tying make the quantum circuit too weak to learn complex functions?"
 > **Answer:** "No, for two reasons:  
 > First, parameter tying does not restrict the state space to non-entangled states; the all-to-all $ZZ$ entangling layer still acts across all $\binom{n}{2}$ pairs simultaneously, generating dense global multi-qubit entanglement.  
-> Second, to prevent expressivity bottlenecks, we introduced **Interleaved Data Re-Uploading** ($R_Z(\alpha_l \cdot z_i)$). As proven by Pérez-Salinas et al. and Schuld et al., interleaved re-uploading between variational layers expands the learned hypothesis class into a rich multidimensional Fourier series with frequency spectrum $|\omega| \le L(2^n - 1)$. In our benchmarks, EquiQ-LLM matched or exceeded baseline accuracy while using $27\times$ fewer quantum parameters."
+> Second, to prevent expressivity bottlenecks, we introduced **Interleaved Data Re-Uploading** ($R_Z(\alpha_l \cdot z_i)$). As proven by Pérez-Salinas et al. and Schuld et al., interleaved re-uploading between variational layers expands the learned hypothesis class into a rich multidimensional Fourier series with frequency spectrum $|\omega| \le L(2^n - 1)$. The leaderboard reports held-out errors for each architecture."
 
 ---
 
@@ -111,7 +103,7 @@ At $n=10$ qubits, $\dim(\mathfrak{g}_{S_n}) = \binom{13}{3} - 1 = 285$ (compared
 
 ### Q5: "Why did you cap the quantum block dimension at $d=64 \implies n=6$ qubits during training?"
 > **Answer:** "In an LLM with hidden dimension $d = 768$, embedding the full vector directly would require $n = \lceil \log_2 768 \rceil = 10$ qubits. At $n=10$, baseline HPC-PQC has $\binom{10}{2} + 5 = 50$ blocks $\times$ 24 parameters = $1,200$ quantum gates per token! Evaluating that across batch size 4 and sequence length 64 on a classical CPU would take several minutes per optimization step.  
-> By implementing block-wise projection to $d_{\text{block}} = 64 \implies n = 6$ qubits, statevector simulation runs in milliseconds on laptop CPU/GPU while still testing multi-qubit entanglement. Crucially, our **Barren Plateau Analyzer** scales all the way to $n=10$ qubits ($2^{10} = 1024$ Hilbert space) to rigorously verify scaling laws."
+> By implementing block-wise projection to $d_{\text{block}} = 64 \implies n = 6$ qubits, statevector simulation runs in milliseconds on laptop CPU/GPU while still testing multi-qubit entanglement. Crucially, our **Barren Plateau Analyzer** scales all the way to $n=10$ qubits ($2^{10} = 1024$ Hilbert space) to compare sampled gradients."
 
 ---
 
@@ -131,23 +123,22 @@ At $n=10$ qubits, $\dim(\mathfrak{g}_{S_n}) = \binom{13}{3} - 1 = 285$ (compared
 
 ### Q8: "How does Symmetry-Preserving Pauli Twirling mitigate physical gate noise?"
 > **Answer:** "Physical two-qubit entangling gates on superconducting processors suffer from coherent systematic calibration errors and cross-talk. Because our entangling generator $H_{ZZ} = \sum_{i<j} Z_i Z_j$ is diagonal in the computational basis, it commutes with all $Z$-type Pauli operators $P \in \{I, Z\}^{\otimes n}$.  
-> By randomly applying $P$ before the $ZZ$ layer and $P^\dagger = P$ after it, the noiseless unitary is completely unchanged ($P U_{ZZ} P = U_{ZZ}$), but arbitrary coherent noise channels are mathematically projected into a stochastic Pauli-diagonal noise channel, eliminating worst-case coherent errors."
+> The simulated noise channels here are already Pauli channels. In the recorded experiment, the twirled and untwirled retention curves coincide."
 
 ---
 
 ### Q9: "How does the IBM Quantum Hardware Runner work if an API token is provided?"
 > **Answer:** "`quantum/qpu_hardware_runner.py` uses `qiskit_ibm_runtime`:  
-> 1. It instantiates `QiskitRuntimeService(channel='ibm_quantum', token=token)`.  
-> 2. It queries available superconducting QPUs (such as `ibm_brisbane` or `ibm_sherbrooke`) and selects the least-busy operational backend.  
-> 3. It transpiles the EquiQ-LLM circuit to the processor's native basis gate set (`['cz', 'sx', 'x', 'rz', 'id']`), routing virtual qubits to physical coupling maps.  
-> 4. It dispatches the forward pass using `SamplerV2(backend).run(...)` and retrieves physical shot counts and Pauli expectation values."
+> The runtime authenticates on the IBM Quantum Platform, selects an available device, transpiles the example circuit for its target and submits it with SamplerV2. The local demonstration uses a statevector sampler with 1,024 shots."
 
 ---
 
-### Q10: "Why did Classical LoRA and MLP adapters have negative $R^2$ scores in the benchmark?"
-> **Answer:** "At rank $r=2$, classical LoRA compresses the $768$-dimensional hidden state into just 2 linear scalar dimensions. The Multi-Tier IoT problem contains non-linear cross-tier coupling terms (e.g., trigonometric interactions between Fog CPU queue saturation and wireless SNR degradation). A purely linear rank-2 bottleneck cannot resolve these non-linear cross-tier interactions. Quantum circuits, through non-linear Hilbert space mappings and data re-uploading, achieve non-linear expressivity at ultra-low rank."
+### Q10: "How do you interpret a negative test R²?"
+> The squared prediction error exceeds the error from predicting the test-set mean. With a small test set and one seed, rankings are sensitive to the split. Parameter counts can be compared directly across models.
 
 ---
+
+For the presentation run, EquiQ used 64 quantum parameters and had a test MAE of 12.44 allocation percentage points. HPC used 1,728 and had a test MAE of 10.48 points. Report these figures together. The test set contains 12 generated telemetry states.
 
 ### Q11: "What are the two readout modes in EquiQ-LLM, and when should each be used?"
 > **Answer:** "EquiQ-LLM implements dual readout:  
@@ -178,3 +169,4 @@ At $n=10$ qubits, $\dim(\mathfrak{g}_{S_n}) = \binom{13}{3} - 1 = 285$ (compared
 > **Answer:** "1. Current NISQ QPU execution latency is limited by cloud queuing rather than gate execution times; on-chip co-packaged cryogenic QPU-classical processors will be needed for sub-millisecond edge offloading.  
 > 2. Expanding $S_n$ equivariance to higher-order subgroup symmetries (such as graph automorphism groups $\mathrm{Aut}(G)$ for arbitrary network topologies).  
 > 3. Exploring photonic quantum processors (continuous-variable QML) for optical edge routing."
+

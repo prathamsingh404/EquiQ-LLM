@@ -25,7 +25,7 @@ import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import json
-import time
+from typing import Any, Dict
 import pandas as pd
 import numpy as np
 import matplotlib
@@ -33,6 +33,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import seaborn as sns
 import torch
+from torch.utils.data import DataLoader
 
 from data_pipeline.iot_dataset import load_iot_dataloaders
 from models.llm_injector import EquiQModelWrapper
@@ -76,10 +77,13 @@ def run_full_benchmark(
     train_loader, val_loader, test_loader, tokenizer = load_iot_dataloaders(
         dataset_size=dataset_size,
         batch_size=batch_size,
-        max_length=64,
+        max_length=128,
         tokenizer_name="EleutherAI/gpt-neo-125m",
         seed=seed,
     )
+
+    # Density matrices scale as 4**n per token. Keep noisy evaluation batches small.
+    noisy_test_loader = DataLoader(test_loader.dataset, batch_size=1, shuffle=False)
 
     all_results = []
     training_histories = {}
@@ -89,6 +93,8 @@ def run_full_benchmark(
         adapter_type = cfg["adapter_type"]
 
         print(f"\n[Benchmarking {m_name}] Initializing model with adapter: {adapter_type}...")
+        torch.manual_seed(seed)
+        train_loader.generator.manual_seed(seed)
         model = EquiQModelWrapper(
             backbone_name="EleutherAI/gpt-neo-125m",
             adapter_type=adapter_type,
@@ -118,7 +124,7 @@ def run_full_benchmark(
         training_histories[m_name] = trainer.history
 
         # Noisy evaluation (at p = 0.01 for quantum models)
-        if "pqc" in adapter_type or "equiq" in adapter_type:
+        if adapter_type not in ("lora", "mlp"):
             # Re-evaluate with noise enabled
             device = trainer.device
             noisy_model = EquiQModelWrapper(
@@ -135,10 +141,13 @@ def run_full_benchmark(
                 task="iot_resource_allocation",
             ).to(device)
 
-            noisy_metrics, _, _ = evaluate_model(noisy_model, test_loader, device, tolerance=5.0)
+            # Trainer restores the best validation checkpoint before the clean test.
+            noisy_model.load_state_dict(model.state_dict())
+            noisy_metrics, _, _ = evaluate_model(noisy_model, noisy_test_loader, device, tolerance=5.0)
             clean_mae = report["test_mae"]
             noisy_mae = noisy_metrics["mae"]
             noisy_retention = max(0.0, 100.0 * (1.0 - abs(noisy_mae - clean_mae) / (clean_mae + 1e-4)))
+            del noisy_model
         else:
             noisy_retention = 100.0  # Classical baseline immunity to quantum decoherence
 

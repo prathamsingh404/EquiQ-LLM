@@ -41,6 +41,12 @@ def test_qubit_scaling():
     norms = torch.norm(x_norm, p=2, dim=-1)
     assert torch.allclose(norms, torch.ones_like(norms), atol=1e-5)
 
+    zeros = torch.zeros(1, 64, requires_grad=True)
+    zero_state = prepare_amplitude_features(zeros, n_qubits=6)
+    assert zero_state[0, 0] == 1 and zero_state.norm() == 1
+    zero_state.sum().backward()
+    assert torch.isfinite(zeros.grad).all()
+
     # Test re-uploading extraction
     z = extract_reuploading_features(x, n_qubits=6)
     assert z.shape == (2, 6)
@@ -183,7 +189,7 @@ def test_invariant_readout_mode():
 
     # Permutation: swap wires (0, 1, 2, 3) -> (2, 0, 3, 1)
     perm = [2, 0, 3, 1]
-    P_pi = build_permutation_matrix(perm, n_qubits).float()
+    P_pi = build_permutation_matrix(perm, n_qubits).real.float()
     psi_perm = torch.matmul(P_pi, psi.squeeze(0)).unsqueeze(0)
 
     out_original = equiq(psi)

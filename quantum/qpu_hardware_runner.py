@@ -78,22 +78,11 @@ def transpile_and_analyze(
     optimization_level: int = 2,
 ) -> Dict[str, Any]:
     """Analyze quantum circuit metrics and export OpenQASM 3.0."""
-    from qiskit.transpiler.preset_passmanagers import generate_preset_pass_manager
 
     # Transpile targeting IBM Heron / Eagle basis gate set
     basis_gates = ["cz", "sx", "x", "rz", "id"]
-    try:
-        from qiskit.providers.fake_provider import GenericBackendV2
-        fake_backend = GenericBackendV2(num_qubits=max(127, qc.num_qubits), basis_gates=basis_gates)
-        pm = generate_preset_pass_manager(optimization_level=optimization_level, backend=fake_backend)
-        transpiled = pm.run(qc)
-    except Exception:
-        # Fallback to standard transpiler
-        transpiled = qiskit.transpile(
-            qc,
-            basis_gates=basis_gates,
-            optimization_level=optimization_level,
-        )
+    transpiled = qiskit.transpile(qc, basis_gates=basis_gates,
+                                  optimization_level=optimization_level, seed_transpiler=1755)
 
     # Count gates
     gate_counts = dict(transpiled.count_ops())
@@ -122,43 +111,24 @@ def execute_circuit(
     shots: int = 1024,
 ) -> Dict[str, Any]:
     """Execute EquiQ-LLM circuit on real IBM QPU (if token provided) or local exact StatevectorSampler."""
-    ibm_token = token or os.environ.get("IBM_QUANTUM_TOKEN")
+    ibm_token = os.environ.get("IBM_QUANTUM_TOKEN") if token is None else token
 
     if ibm_token:
-        try:
-            from qiskit_ibm_runtime import QiskitRuntimeService, SamplerV2
-            print(f"Connecting to IBM Quantum Runtime with authenticated token...")
-            service = QiskitRuntimeService(channel="ibm_quantum", token=ibm_token)
+        from qiskit_ibm_runtime import QiskitRuntimeService, SamplerV2
+        service = QiskitRuntimeService(channel="ibm_quantum_platform", token=ibm_token)
+        backend = service.backend(backend_name) if backend_name else service.least_busy(
+            operational=True, simulator=False, min_num_qubits=qc.num_qubits
+        )
+        target = f"Real IBM QPU ({backend.name})"
+        circuit = qiskit.transpile(qc, backend=backend, optimization_level=1)
+        sampler = SamplerV2(mode=backend)
+    else:
+        target = "Local Qiskit StatevectorSampler"
+        circuit = qc
+        sampler = StatevectorSampler()
 
-            if backend_name:
-                backend = service.backend(backend_name)
-            else:
-                backend = service.least_busy(operational=True, simulator=False)
-
-            print(f"Dispatched to real IBM QPU hardware: {backend.name}")
-            sampler = SamplerV2(backend)
-            job = sampler.run([(qc,)], shots=shots)
-            job_id = job.job_id()
-            print(f"Hardware Job ID: {job_id}. Awaiting QPU execution...")
-            result = job.result()
-            counts = result[0].data.meas.get_counts()
-            return {
-                "target": f"Real IBM QPU ({backend.name})",
-                "job_id": job_id,
-                "counts": counts,
-                "shots": shots,
-            }
-        except Exception as e:
-            print(f"[Warning] IBM QPU submission failed ({e}), falling back to local exact sampler.")
-
-    # Local exact simulation
-    sampler = StatevectorSampler()
-    job = sampler.run([(qc,)], shots=shots)
-    result = job.result()
-    pub_result = result[0]
-    # In Qiskit 2.x, extract bitstring counts from BitArray
-    bit_array = pub_result.data.c
-    counts = bit_array.get_counts()
+    job = sampler.run([circuit], shots=shots)
+    counts = job.result()[0].data.c.get_counts()
 
     # Compute Pauli-Z expectation values from counts
     n_qubits = qc.num_qubits
@@ -170,8 +140,8 @@ def execute_circuit(
         expvals.append(p0 - p1)
 
     return {
-        "target": "Local Qiskit StatevectorSampler (Exact Physical Simulation)",
-        "job_id": "local_exact_001",
+        "target": target,
+        "job_id": job.job_id(),
         "counts": counts,
         "shots": shots,
         "pauli_z_expvals": expvals,

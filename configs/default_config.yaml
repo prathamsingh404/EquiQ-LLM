@@ -8,7 +8,7 @@ experiment:
   checkpoint_dir: "./checkpoints"
 
 model:
-  backbone: "EleutherAI/pythia-160m"  # Causal LLM backbone: pythia-160m / gpt-neo-125m
+  backbone: "EleutherAI/gpt-neo-125m"  # Causal LLM backbone: pythia-160m / gpt-neo-125m
   target_modules: ["q_proj", "v_proj"]
   freeze_backbone: true
   inject_top_k_layers: 2             # Top K transformer blocks (or -1 for all layers)

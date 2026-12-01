@@ -8,7 +8,7 @@ pip install -r requirements.txt
 ```
 
 ## 2. Benchmark Execution
-Train all 7 models under identical seed `1755`:
+Train all seven models with seed `1755`. The script writes checkpoints and benchmark reports into the current project. For a presentation, the included checkpoints and results are ready to load.
 ```bash
 python training/run_benchmarks.py
 ```

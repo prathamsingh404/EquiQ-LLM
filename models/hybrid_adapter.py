@@ -74,6 +74,7 @@ class HybridQuantumLoRALayer(nn.Module):
                 n_qubits=self.n_qubits,
                 n_layers=num_qlayers,
                 r=r,
+                noise_p=noise_p,
             )
             self.proj_in = None
             # Project rank r to d_out
@@ -90,11 +91,11 @@ class HybridQuantumLoRALayer(nn.Module):
 
             # Quantum Circuit instantiation
             if self.adapter_type == "mps_pqc":
-                self.adapter = MPS_PQC(n_qubits=self.n_qubits, n_layers=num_qlayers, r=r)
+                self.adapter = MPS_PQC(n_qubits=self.n_qubits, n_layers=num_qlayers, r=r, noise_p=noise_p)
             elif self.adapter_type == "apc_pqc":
-                self.adapter = APC_PQC(n_qubits=self.n_qubits, n_layers=num_qlayers, r=r)
+                self.adapter = APC_PQC(n_qubits=self.n_qubits, n_layers=num_qlayers, r=r, noise_p=noise_p)
             elif self.adapter_type == "hpc_pqc":
-                self.adapter = HPC_PQC(n_qubits=self.n_qubits, n_layers=num_qlayers, r=r)
+                self.adapter = HPC_PQC(n_qubits=self.n_qubits, n_layers=num_qlayers, r=r, noise_p=noise_p)
             elif self.adapter_type in ["equiq_llm", "equiq_pqc"]:
                 self.adapter = EquiQ_PQC(
                     n_qubits=self.n_qubits,

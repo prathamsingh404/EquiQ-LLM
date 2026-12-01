@@ -54,9 +54,9 @@ def prepare_amplitude_features(
 
     # Safe L2 Normalization: sum_j |x_j|^2 = 1
     norm = torch.norm(x_padded, p=2, dim=-1, keepdim=True)
-    eps = 1e-8
-    x_norm = x_padded / (norm + eps)
-    return x_norm
+    zero_state = torch.zeros_like(x_padded)
+    zero_state[..., 0] = 1
+    return torch.where(norm > 0, x_padded / torch.where(norm > 0, norm, 1), zero_state)
 
 
 def extract_reuploading_features(

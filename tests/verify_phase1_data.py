@@ -12,6 +12,7 @@ def test_iot_dataset():
     train_loader, val_loader, test_loader, tokenizer = load_iot_dataloaders(
         dataset_size=100, batch_size=4, max_length=128
     )
+    assert sum(len(loader.dataset) for loader in (train_loader, val_loader, test_loader)) == 100
     print(f"Train batches: {len(train_loader)}, Val batches: {len(val_loader)}, Test batches: {len(test_loader)}")
     
     batch = next(iter(train_loader))

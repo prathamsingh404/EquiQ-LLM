@@ -129,10 +129,7 @@ class EquiQ_PQC(nn.Module):
         z: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """Forward pass through EquiQ-LLM."""
-        if x.shape[-1] != (2 ** self.n_qubits):
-            amp_features = prepare_amplitude_features(x, self.n_qubits)
-        else:
-            amp_features = x
+        amp_features = prepare_amplitude_features(x, self.n_qubits)
 
         if self.reuploading:
             if z is None:

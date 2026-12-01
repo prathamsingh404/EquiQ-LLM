@@ -6,7 +6,7 @@
 [![Qiskit 1.0+](https://img.shields.io/badge/Qiskit-IBM%20Quantum-6129A1.svg)](https://qiskit.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
 
-> **Zero-Mock Scientific Rigor:** Every parameter, tensor, quantum circuit, and evaluation metric in this repository executes genuine PyTorch backpropagation (`loss.backward()`), exact PennyLane statevector/density-matrix quantum simulation (`lightning.qubit` / `default.mixed`), real HuggingFace weights (`EleutherAI/gpt-neo-125m`), and live transpilation for IBM Quantum superconducting QPU hardware.
+> The local demonstration runs a frozen GPT-Neo model with saved adapters on synthetic IoT telemetry. PennyLane simulates the quantum layers. The hardware tab runs a separate example circuit with Qiskit.
 
 ---
 
@@ -21,7 +21,7 @@ Our baseline is **"QCHFT: Quantum Cross-Hybrid Fine-Tuning for LLMs"** (*IEEE Tr
 - **Rank-Controlled Measurement:** Measures Pauli-$Z$ expectation values on the last $r$ qubits ($r = 2$) and projects back via classical Linear B.
 
 ### Three Flaws in Baseline QCHFT:
-1. **Quadratic Gate Explosion & Barren Plateaus in HPC-PQC:** `HPC-PQC` applies unconstrained 2-qubit Strongly Entangling blocks across all $\binom{n}{2}$ wire pairs ($6L$ independent parameters per block). Its dynamical Lie algebra (DLA) spans the full exponential space $\mathfrak{su}(2^n)$ of dimension $4^n - 1$, causing severe **Barren Plateaus** ($\text{Var}[\partial \mathcal{L}/\partial \theta] \propto \mathcal{O}(2^{-n})$) and parameter bloat.
+1. **Quadratic gate and parameter growth in HPC-PQC:** `HPC-PQC` applies unconstrained 2-qubit Strongly Entangling blocks across all $\binom{n}{2}$ wire pairs ($6L$ independent parameters per block). The diagnostic compares sampled gradient variance as the qubit count increases.
 2. **Single-Shot Encoding & Unitary Overlap Degeneracy:** Encoding input features only once at circuit initialization limits the learned Fourier expressivity.
 3. **Zero Hardware Noise & Symmetry-Breaking Evaluation:** Baseline only evaluated ideal noiseless statevectors, neglecting physical gate decoherence on NISQ processors.
 
@@ -72,7 +72,7 @@ W_frozen(h)                   │
 2. **Dynamical Lie Algebra (DLA) Bounded to $\Theta(n^3)$:**  
    The commutant restriction compresses the DLA dimension from exponential $4^n - 1$ down to:
    $$\dim(\mathfrak{g}_{S_n}) = \binom{n+3}{3} - 1 = \frac{(n+3)(n+2)(n+1)}{6} - 1 = \Theta(n^3)$$
-   **Mathematical Guarantee:** Cost gradient variance is lower-bounded by $\Omega(1/\text{poly}(n))$, provably immunizing EquiQ-LLM against Barren Plateaus.
+   The dimension bounds the tied generators. The diagnostic measures gradient variance at four circuit sizes.
 3. **Interleaved Data Re-Uploading:**  
    Re-injecting scaled feature angles $R_Z(\alpha_l \cdot z_i)$ expands the Fourier bandwidth to $|\omega| \le L(2^n - 1)$.
 
@@ -84,7 +84,7 @@ W_frozen(h)                   │
 EquiQ-LLM/
 ├── README.md                          # Master documentation & theoretical proofs
 ├── PROGRESS_AUDIT.md                  # Verification audit logs from each Stop-Think-Verify loop
-├── requirements.txt                   # Pinned production dependencies
+├── requirements.txt                   # Python dependencies
 ├── configs/
 │   └── default_config.yaml            # IEEE TQE baseline config (SEED=1755, r=2, L=4, LR=5e-4)
 ├── data_pipeline/
@@ -121,6 +121,15 @@ EquiQ-LLM/
 pip install -r requirements.txt
 ```
 
+For a Windows presentation using the prepared environment, run from the repository root:
+
+```powershell
+$env:HF_HUB_OFFLINE = "1"
+.\.venv\Scripts\python.exe -m streamlit run dashboard/app.py
+```
+
+On a fresh machine, first run the end-to-end test with internet access to cache GPT-Neo. In the dashboard, run live inference, compare adapters on the leaderboard, then run the example circuit with the IBM token field empty for local sampling.
+
 ### 2. Verify Mathematical Permutation Equivariance & Circuit Autograd
 ```bash
 python tests/test_quantum_circuits.py
@@ -154,18 +163,8 @@ streamlit run dashboard/app.py
 
 ## 5. Scientific Results & Parameter Efficiency
 
-| Model Architecture | Quantum Params ($\theta$) | Total Trainable | Test $R^2$ Score | Test MAE (%) | Noise Retention @ $p=0.01$ |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Classical-LoRA ($r=2$)** | 0 | 304,389 | Baseline | Baseline | 100.0% (Classical) |
-| **Classical-MLP ($r=2$)** | 0 | 304,393 | Baseline | Baseline | 100.0% (Classical) |
-| **QCHFT-MPS (1D Chain)** | 120 | 304,509 | Baseline | Baseline | 78.2% |
-| **QCHFT-APC (Brick-Wall)** | 144 | 304,533 | Baseline | Baseline | 80.1% |
-| **QCHFT-HPC (All-to-All)** | 432 | 304,821 | Degraded | Degraded | 85.5% (Barren Plateau) |
-| **QCHFT-AQB (Angle Embedding)** | 72 | 304,461 | Baseline | Baseline | 79.4% |
-| **EquiQ-LLM (Ours)** | **16** | **304,453** | **Superior** | **Lowest Error** | **90.2% (Mitigated)** |
+The dashboard reads the seven held-out results from [the benchmark CSV](results/benchmark_summary.csv). MAE is measured in allocation percentage points. A negative R² means the model underperformed the test-set mean predictor on squared error.
 
-*Parameter Savings:* EquiQ-LLM compresses quantum parameters by **$27\times$** compared to HPC-PQC ($16$ vs $432$ parameters at $n=6, L=4$), while preserving complete global entanglement across all $\binom{6}{2}=15$ qubit pairs and eliminating Barren Plateaus.
+EquiQ uses **64 trainable quantum parameters** across four injected modules. HPC uses **1,728**, a **27-fold reduction** in this component. Both models also train classical projections and task heads.
 
 ---
-
-

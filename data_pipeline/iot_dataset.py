@@ -17,6 +17,21 @@ from typing import Tuple, Dict, Any, Optional
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
 
+def format_telemetry_prompt(
+    battery, payload_mb, local_cpu_mips, wireless_snr_db,
+    channel_latency_ms, queue_delay_ms, fog_cpu_pct, fog_ram_free_gb,
+    fog_vm_count, cloud_rtt_ms, cloud_bw_mbps, congestion_idx,
+) -> str:
+    return (
+        f"Multi-Tier IoT Telemetry State | "
+        f"Device: Battery={battery:.1f}%, Payload={payload_mb:.2f}MB, CPU={local_cpu_mips:.0f}MIPS. "
+        f"Edge: SNR={wireless_snr_db:.1f}dB, Latency={channel_latency_ms:.1f}ms, Queue={queue_delay_ms:.1f}ms. "
+        f"Fog: CPU Load={fog_cpu_pct:.1f}%, RAM Free={fog_ram_free_gb:.1f}GB, VMs={fog_vm_count}. "
+        f"Cloud: RTT={cloud_rtt_ms:.1f}ms, Bandwidth={cloud_bw_mbps:.1f}Mbps, Congestion={congestion_idx:.2f}. "
+        f"Target: Optimal Resource Allocation Percentage."
+    )
+
+
 class MultiTierIoTEngine:
     """Physics-grounded deterministic engine for 4-tier IoT resource allocation."""
 
@@ -85,13 +100,10 @@ class MultiTierIoTEngine:
                 tier_decision = 3  # Cloud offload
 
             # Structured Natural Language Prompt
-            prompt_text = (
-                f"Multi-Tier IoT Telemetry State | "
-                f"Device: Battery={battery:.1f}%, Payload={payload_mb:.2f}MB, CPU={local_cpu_mips:.0f}MIPS. "
-                f"Edge: SNR={wireless_snr_db:.1f}dB, Latency={channel_latency_ms:.1f}ms, Queue={queue_delay_ms:.1f}ms. "
-                f"Fog: CPU Load={fog_cpu_pct:.1f}%, RAM Free={fog_ram_free_gb:.1f}GB, VMs={fog_vm_count}. "
-                f"Cloud: RTT={cloud_rtt_ms:.1f}ms, Bandwidth={cloud_bw_mbps:.1f}Mbps, Congestion={congestion_idx:.2f}. "
-                f"Target: Optimal Resource Allocation Percentage."
+            prompt_text = format_telemetry_prompt(
+                battery, payload_mb, local_cpu_mips, wireless_snr_db,
+                channel_latency_ms, queue_delay_ms, fog_cpu_pct, fog_ram_free_gb,
+                fog_vm_count, cloud_rtt_ms, cloud_bw_mbps, congestion_idx,
             )
 
             records.append({
@@ -162,23 +174,23 @@ def load_iot_dataloaders(
     csv_cache_path: Optional[str] = "datasets/iot_resource_allocation.csv",
 ) -> Tuple[DataLoader, DataLoader, DataLoader, PreTrainedTokenizerBase]:
     """Generate or load the deterministic IoT dataset and return train/val/test DataLoaders."""
-    os.makedirs(os.path.dirname(csv_cache_path) if csv_cache_path else "./datasets", exist_ok=True)
+    if dataset_size < 1 or not (0 < val_split < 1 and 0 < test_split < 1 and val_split + test_split < 1):
+        raise ValueError("Provide a positive dataset size and valid validation/test fractions")
+    if min(int(dataset_size * val_split), int(dataset_size * test_split)) == 0:
+        raise ValueError("Increase dataset_size so every split has at least one sample")
 
-    if csv_cache_path and os.path.exists(csv_cache_path):
-        df = pd.read_csv(csv_cache_path)
+    # The distributed CSV was generated with the default seed. Other seeds must regenerate.
+    if csv_cache_path and os.path.isfile(csv_cache_path) and seed == 1755:
+        df = pd.read_csv(csv_cache_path, nrows=dataset_size)
     else:
-        engine = MultiTierIoTEngine(seed=seed)
-        df = engine.generate_synthetic_telemetry(n_samples=dataset_size)
-        if csv_cache_path:
+        df = pd.DataFrame()
+    if len(df) != dataset_size:
+        df = MultiTierIoTEngine(seed=seed).generate_synthetic_telemetry(dataset_size)
+        if csv_cache_path and not os.path.exists(csv_cache_path) and seed == 1755:
+            os.makedirs(os.path.dirname(os.path.abspath(csv_cache_path)), exist_ok=True)
             df.to_csv(csv_cache_path, index=False)
 
-    # Initialize Tokenizer
-    try:
-        tokenizer = AutoTokenizer.from_pretrained(tokenizer_name)
-    except Exception:
-        # Fallback to gpt2 tokenizer if offline or local download issues
-        tokenizer = AutoTokenizer.from_pretrained("gpt2")
-
+    tokenizer = AutoTokenizer.from_pretrained(tokenizer_name)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
@@ -204,7 +216,7 @@ def load_iot_dataloaders(
     val_ds = MultiTierIoTDataset(val_df, tokenizer, max_length=max_length)
     test_ds = MultiTierIoTDataset(test_df, tokenizer, max_length=max_length)
 
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=True)
+    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, generator=torch.Generator().manual_seed(seed))
     val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
     test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False)
 

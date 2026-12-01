@@ -19,9 +19,7 @@ jobs:
       run: |
         python -m pip install --upgrade pip
         pip install -r requirements.txt
-    - name: Verify Quantum Encodings & Equivariance
+    - name: Run circuit, dashboard, data and integration tests
       run: |
-        python tests/test_quantum_circuits.py
-    - name: Verify End-to-End LLM Injection
-      run: |
-        python tests/test_end_to_end.py
+        python -m pytest -q tests
+        python -m pytest -q tests/verify_phase1_data.py

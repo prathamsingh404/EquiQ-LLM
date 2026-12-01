@@ -12,10 +12,24 @@ import math
 import torch
 import torch.nn as nn
 import pennylane as qml
+from .encodings import prepare_amplitude_features
 from typing import List, Tuple, Optional
 
 
-def se_block_2q(weights: torch.Tensor, wire_a: int, wire_b: int) -> None:
+def entangle(wire_a: int, wire_b: int, noise_p: float):
+    qml.CNOT(wires=[wire_a, wire_b])
+    if noise_p:
+        qml.DepolarizingChannel(noise_p, wires=wire_a)
+        qml.DepolarizingChannel(noise_p, wires=wire_b)
+
+
+def readout_noise(n_qubits: int, noise_p: float):
+    if noise_p:
+        for wire in range(n_qubits):
+            qml.BitFlip(noise_p, wires=wire)
+
+
+def se_block_2q(weights: torch.Tensor, wire_a: int, wire_b: int, noise_p: float = 0.0) -> None:
     """Strongly entangling 2-qubit block with 6 parameters per layer.
 
     Args:
@@ -27,7 +41,7 @@ def se_block_2q(weights: torch.Tensor, wire_a: int, wire_b: int) -> None:
     for l in range(n_layers):
         qml.Rot(weights[l, 0], weights[l, 1], weights[l, 2], wires=wire_a)
         qml.Rot(weights[l, 3], weights[l, 4], weights[l, 5], wires=wire_b)
-        qml.CNOT(wires=[wire_a, wire_b])
+        entangle(wire_a, wire_b, noise_p)
 
 
 class MPS_PQC(nn.Module):
@@ -44,6 +58,7 @@ class MPS_PQC(nn.Module):
         n_layers: int = 4,
         r: int = 2,
         diff_method: str = "backprop",
+        noise_p: float = 0.0,
     ):
         super().__init__()
         self.n_qubits = n_qubits
@@ -54,19 +69,20 @@ class MPS_PQC(nn.Module):
         init_weights = torch.empty(self.n_blocks, n_layers, 6, dtype=torch.float32).uniform_(0.0, 2 * math.pi)
         self.weights = nn.Parameter(init_weights)
 
-        self.dev = qml.device("default.qubit", wires=n_qubits)
+        self.dev = qml.device("default.mixed" if noise_p else "default.qubit", wires=n_qubits)
 
         @qml.qnode(self.dev, interface="torch", diff_method=diff_method)
         def _circuit(inputs, weights):
             qml.AmplitudeEmbedding(features=inputs, wires=range(n_qubits), normalize=True, pad_with=0.0)
             for b in range(self.n_blocks):
-                se_block_2q(weights[b], b, b + 1)
+                se_block_2q(weights[b], b, b + 1, noise_p)
+            readout_noise(n_qubits, noise_p)
             return [qml.expval(qml.PauliZ(i)) for i in range(n_qubits - self.r, n_qubits)]
 
         self._circuit = _circuit
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        expvals = self._circuit(x, self.weights)
+        expvals = self._circuit(prepare_amplitude_features(x, self.n_qubits), self.weights)
         return torch.stack(expvals, dim=-1).to(dtype=x.dtype)
 
     @property
@@ -87,6 +103,7 @@ class APC_PQC(nn.Module):
         n_layers: int = 4,
         r: int = 2,
         diff_method: str = "backprop",
+        noise_p: float = 0.0,
     ):
         super().__init__()
         self.n_qubits = n_qubits
@@ -100,7 +117,7 @@ class APC_PQC(nn.Module):
         init_weights = torch.empty(n_layers, self.total_pairs_per_layer, 6, dtype=torch.float32).uniform_(0.0, 2 * math.pi)
         self.weights = nn.Parameter(init_weights)
 
-        self.dev = qml.device("default.qubit", wires=n_qubits)
+        self.dev = qml.device("default.mixed" if noise_p else "default.qubit", wires=n_qubits)
 
         @qml.qnode(self.dev, interface="torch", diff_method=diff_method)
         def _circuit(inputs, weights):
@@ -110,19 +127,20 @@ class APC_PQC(nn.Module):
                 for (w1, w2) in self.even_pairs:
                     qml.Rot(weights[l, p_idx, 0], weights[l, p_idx, 1], weights[l, p_idx, 2], wires=w1)
                     qml.Rot(weights[l, p_idx, 3], weights[l, p_idx, 4], weights[l, p_idx, 5], wires=w2)
-                    qml.CNOT(wires=[w1, w2])
+                    entangle(w1, w2, noise_p)
                     p_idx += 1
                 for (w1, w2) in self.odd_pairs:
                     qml.Rot(weights[l, p_idx, 0], weights[l, p_idx, 1], weights[l, p_idx, 2], wires=w1)
                     qml.Rot(weights[l, p_idx, 3], weights[l, p_idx, 4], weights[l, p_idx, 5], wires=w2)
-                    qml.CNOT(wires=[w1, w2])
+                    entangle(w1, w2, noise_p)
                     p_idx += 1
+            readout_noise(n_qubits, noise_p)
             return [qml.expval(qml.PauliZ(i)) for i in range(n_qubits - self.r, n_qubits)]
 
         self._circuit = _circuit
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        expvals = self._circuit(x, self.weights)
+        expvals = self._circuit(prepare_amplitude_features(x, self.n_qubits), self.weights)
         return torch.stack(expvals, dim=-1).to(dtype=x.dtype)
 
     @property
@@ -146,6 +164,7 @@ class HPC_PQC(nn.Module):
         n_layers: int = 4,
         r: int = 2,
         diff_method: str = "backprop",
+        noise_p: float = 0.0,
     ):
         super().__init__()
         self.n_qubits = n_qubits
@@ -164,19 +183,20 @@ class HPC_PQC(nn.Module):
         init_weights = torch.empty(self.n_blocks, n_layers, 6, dtype=torch.float32).uniform_(0.0, 2 * math.pi)
         self.weights = nn.Parameter(init_weights)
 
-        self.dev = qml.device("default.qubit", wires=n_qubits)
+        self.dev = qml.device("default.mixed" if noise_p else "default.qubit", wires=n_qubits)
 
         @qml.qnode(self.dev, interface="torch", diff_method=diff_method)
         def _circuit(inputs, weights):
             qml.AmplitudeEmbedding(features=inputs, wires=range(n_qubits), normalize=True, pad_with=0.0)
             for b, (w1, w2) in enumerate(self.all_pairs):
-                se_block_2q(weights[b], w1, w2)
+                se_block_2q(weights[b], w1, w2, noise_p)
+            readout_noise(n_qubits, noise_p)
             return [qml.expval(qml.PauliZ(i)) for i in range(n_qubits - self.r, n_qubits)]
 
         self._circuit = _circuit
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        expvals = self._circuit(x, self.weights)
+        expvals = self._circuit(prepare_amplitude_features(x, self.n_qubits), self.weights)
         return torch.stack(expvals, dim=-1).to(dtype=x.dtype)
 
     @property
@@ -198,6 +218,7 @@ class AQB_PQC(nn.Module):
         n_layers: int = 4,
         r: int = 2,
         diff_method: str = "backprop",
+        noise_p: float = 0.0,
     ):
         super().__init__()
         self.d_in = d_in
@@ -214,12 +235,22 @@ class AQB_PQC(nn.Module):
         init_weights = torch.empty(n_layers, n_qubits, 3, dtype=torch.float32).uniform_(0.0, 2 * math.pi)
         self.weights = nn.Parameter(init_weights)
 
-        self.dev = qml.device("default.qubit", wires=n_qubits)
+        self.dev = qml.device("default.mixed" if noise_p else "default.qubit", wires=n_qubits)
 
         @qml.qnode(self.dev, interface="torch", diff_method=diff_method)
         def _circuit(angles, weights):
             qml.AngleEmbedding(features=angles, wires=range(n_qubits), rotation="Y")
-            qml.StronglyEntanglingLayers(weights, wires=range(n_qubits))
+            if noise_p:
+                # Match the Rot/CNOT order and default ranges of StronglyEntanglingLayers.
+                for layer in range(n_layers):
+                    for wire in range(n_qubits):
+                        qml.Rot(*weights[layer, wire], wires=wire)
+                    distance = 1 + layer % (n_qubits - 1)
+                    for wire in range(n_qubits):
+                        entangle(wire, (wire + distance) % n_qubits, noise_p)
+            else:
+                qml.StronglyEntanglingLayers(weights, wires=range(n_qubits))
+            readout_noise(n_qubits, noise_p)
             return [qml.expval(qml.PauliZ(i)) for i in range(n_qubits)]
 
         self._circuit = _circuit

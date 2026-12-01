@@ -102,6 +102,8 @@ class Trainer:
         self.train_loader = train_loader
         self.val_loader = val_loader
         self.test_loader = test_loader
+        if num_epochs < 1:
+            raise ValueError("num_epochs must be positive")
         self.num_epochs = num_epochs
         self.tolerance = tolerance
         self.checkpoint_dir = checkpoint_dir
@@ -192,12 +194,14 @@ class Trainer:
                 f"Val Acc: {val_metrics['tolerance_accuracy_pct']:5.1f}%"
             )
 
+            if not math.isfinite(val_metrics["mse"]):
+                raise ValueError(f"Non-finite validation loss for {self.model_name} at epoch {epoch}")
             if val_metrics["mse"] < best_val_loss:
                 best_val_loss = val_metrics["mse"]
                 # Save trainable weights only to conserve space
                 trainable_state = {
-                    k: v.cpu() for k, v in self.model.state_dict().items()
-                    if any(p in k for p in ["adapter", "proj_in", "linear_b", "task_head", "tier_head"])
+                    name: param.detach().cpu() for name, param in self.model.named_parameters()
+                    if param.requires_grad
                 }
                 torch.save(trainable_state, best_checkpoint_path)
 
@@ -205,7 +209,7 @@ class Trainer:
 
         # Load best weights for final test evaluation
         if os.path.exists(best_checkpoint_path):
-            state = torch.load(best_checkpoint_path, map_location=self.device)
+            state = torch.load(best_checkpoint_path, map_location=self.device, weights_only=True)
             self.model.load_state_dict(state, strict=False)
 
         test_metrics, test_preds, test_targets = evaluate_model(

@@ -73,11 +73,7 @@ class EquiQModelWrapper(nn.Module):
         self.task = task
 
         # Load Pretrained Backbone
-        try:
-            self.backbone = AutoModelForCausalLM.from_pretrained(backbone_name)
-        except Exception:
-            # Fallback to local or gpt-neo-125m
-            self.backbone = AutoModelForCausalLM.from_pretrained("EleutherAI/gpt-neo-125m")
+        self.backbone = AutoModelForCausalLM.from_pretrained(backbone_name)
 
         # Freeze 100% of backbone parameters
         for param in self.backbone.parameters():
@@ -98,6 +94,9 @@ class EquiQModelWrapper(nn.Module):
             readout_mode=readout_mode,
             noise_p=noise_p,
         )
+
+        if not self.injected_layers:
+            raise ValueError(f"No adapter targets {target_modules} matched {backbone_name} (top {inject_top_k} layers)")
 
         # Task Heads
         if task == "iot_resource_allocation":
@@ -178,14 +177,14 @@ class EquiQModelWrapper(nn.Module):
         input_ids: torch.Tensor,
         attention_mask: Optional[torch.Tensor] = None,
     ) -> Dict[str, torch.Tensor]:
-        outputs = self.backbone(
+        outputs = self.backbone.base_model(
             input_ids=input_ids,
             attention_mask=attention_mask,
-            output_hidden_states=True,
+            use_cache=False,
             return_dict=True,
         )
 
-        last_hidden = outputs.hidden_states[-1]  # (B, S, hidden_size)
+        last_hidden = outputs.last_hidden_state  # (B, S, hidden_size)
 
         # Sequence representation via attention-masked average pooling
         if attention_mask is not None:

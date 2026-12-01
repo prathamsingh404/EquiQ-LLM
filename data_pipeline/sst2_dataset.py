@@ -1,7 +1,7 @@
 """GLUE SST-2 Benchmark Dataset Loader for NLP Classification Verification.
 
 Loads the real Stanford Sentiment Treebank (SST-2) benchmark via HuggingFace
-`datasets` with local caching and offline fallback generation.
+`datasets` with local caching for offline use.
 """
 
 from __future__ import annotations
@@ -59,36 +59,17 @@ def load_sst2_dataloaders(
     max_samples: int = 500,
     seed: int = 1755,
 ) -> Tuple[DataLoader, DataLoader, PreTrainedTokenizerBase]:
-    """Load SST-2 dataset with HuggingFace datasets or deterministic fallback."""
-    try:
-        from datasets import load_dataset
-        raw_dataset = load_dataset("glue", "sst2", trust_remote_code=True)
-        train_texts = [x["sentence"] for x in raw_dataset["train"]][:max_samples]
-        train_labels = [x["label"] for x in raw_dataset["train"]][:max_samples]
-        val_texts = [x["sentence"] for x in raw_dataset["validation"]][: max_samples // 4]
-        val_labels = [x["label"] for x in raw_dataset["validation"]][: max_samples // 4]
-    except Exception as e:
-        print(f"[Warning] HuggingFace dataset download failed ({e}), using deterministic SST-2 benchmark cache.")
-        # Deterministic benchmark phrases
-        sample_data = [
-            ("a visually stunning and emotionally resonant masterpiece of cinema", 1),
-            ("a boring, pretentious and utterly uninspired waste of two hours", 0),
-            ("brilliant performances elevate this nuanced and compelling drama", 1),
-            ("the plot is completely incoherent and the dialogue is painfully flat", 0),
-            ("an extraordinary achievement in both sound design and visual storytelling", 1),
-            ("fails on almost every conceivable narrative level", 0),
-            ("witty, charming, and endlessly inventive throughout its runtime", 1),
-            ("a tedious exercise in self-indulgence with zero redeeming qualities", 0),
-        ] * (max_samples // 8)
-        train_texts = [x[0] for x in sample_data[:max_samples]]
-        train_labels = [x[1] for x in sample_data[:max_samples]]
-        val_texts = [x[0] for x in sample_data[: max_samples // 4]]
-        val_labels = [x[1] for x in sample_data[: max_samples // 4]]
+    """Load SST-2 dataset through HuggingFace datasets and its local cache."""
+    from datasets import load_dataset
 
-    try:
-        tokenizer = AutoTokenizer.from_pretrained(tokenizer_name)
-    except Exception:
-        tokenizer = AutoTokenizer.from_pretrained("gpt2")
+    if max_samples < 1:
+        raise ValueError("max_samples must be positive")
+    raw_dataset = load_dataset("glue", "sst2")
+    train = raw_dataset["train"][:max_samples]
+    validation = raw_dataset["validation"][:max(1, max_samples // 4)]
+    train_texts, train_labels = train["sentence"], train["label"]
+    val_texts, val_labels = validation["sentence"], validation["label"]
+    tokenizer = AutoTokenizer.from_pretrained(tokenizer_name)
 
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
@@ -96,7 +77,7 @@ def load_sst2_dataloaders(
     train_ds = SST2Dataset(train_texts, train_labels, tokenizer, max_length=max_length)
     val_ds = SST2Dataset(val_texts, val_labels, tokenizer, max_length=max_length)
 
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=True)
+    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, generator=torch.Generator().manual_seed(seed))
     val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
 
     return train_loader, val_loader, tokenizer

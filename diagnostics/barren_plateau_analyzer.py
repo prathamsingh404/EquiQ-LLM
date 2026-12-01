@@ -53,7 +53,8 @@ def compute_hpc_gradient(n_qubits: int, n_layers: int = 4) -> float:
 
     cost = circuit(w)
     cost.backward()
-    grad_val = w.grad[0, 0, 0].item()
+    # The initial Z rotation on |0> is only a global phase. Probe the Y rotation.
+    grad_val = w.grad[0, 0, 1].item()
     return grad_val
 
 
@@ -115,6 +116,7 @@ def run_barren_plateau_analysis(
     print("  Barren Plateau Prover: Gradient Variance Scaling vs Qubit Count")
     print("=" * 70)
 
+    torch.manual_seed(1755)
     for n in qubit_list:
         print(f"\nEvaluating n = {n} Qubits ({2**n} Hilbert space dimension)...")
 
@@ -177,7 +179,7 @@ def generate_barren_plateau_plot(results: Dict[str, Any], save_path: str):
         linewidth=2.5,
         markersize=8,
         color="#D9534F",
-        label=r"HPC-PQC Baseline ($\dim(\mathfrak{g}) = 4^n - 1$, Exponential Decay $\mathcal{O}(2^{-n})$)",
+        label="HPC-PQC (first Y rotation)",
     )
     plt.semilogy(
         n_qubits,
@@ -186,7 +188,7 @@ def generate_barren_plateau_plot(results: Dict[str, Any], save_path: str):
         linewidth=2.5,
         markersize=8,
         color="#2E7D32",
-        label=r"EquiQ-LLM (Ours: $S_n$-Equivariant, $\dim(\mathfrak{g}) = \Theta(n^3)$, Flat/Polynomial)",
+        label="EquiQ (first shared X rotation)",
     )
 
     plt.title("Barren Plateau Mitigation: Cost Gradient Variance Scaling", fontsize=14, fontweight="bold", pad=12)
