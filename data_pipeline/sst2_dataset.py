@@ -64,7 +64,9 @@ def load_sst2_dataloaders(
 
     if max_samples < 1:
         raise ValueError("max_samples must be positive")
-    raw_dataset = load_dataset("glue", "sst2")
+    raw_dataset = load_dataset(
+        "nyu-mll/glue", "sst2", revision="bcdcba79d07bc864c1c254ccfcedcce55bcc9a8c"
+    )
     train = raw_dataset["train"][:max_samples]
     validation = raw_dataset["validation"][:max(1, max_samples // 4)]
     train_texts, train_labels = train["sentence"], train["label"]
