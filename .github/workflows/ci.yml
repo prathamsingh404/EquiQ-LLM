@@ -2,7 +2,7 @@ name: EquiQ-LLM CI Suite
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, codex/verified-maintenance ]
   pull_request:
     branches: [ main ]
 
@@ -25,5 +25,7 @@ jobs:
         pip install -r requirements.txt
     - name: Run circuit, dashboard, data and integration tests
       run: |
-        python -m pytest -q tests
+        python -m pip install coverage==7.18.0
+        python -m coverage run --branch --source=models,quantum,training,data_pipeline,diagnostics,dashboard -m pytest -q tests
+        python -m coverage report --skip-covered
         python -m pytest -q tests/verify_phase1_data.py
