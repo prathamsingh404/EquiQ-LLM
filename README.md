@@ -168,3 +168,7 @@ The dashboard reads the seven held-out results from [the benchmark CSV](results/
 EquiQ uses **64 trainable quantum parameters** across four injected modules. HPC uses **1,728**, a **27-fold reduction** in this component. Both models also train classical projections and task heads.
 
 ---
+
+## Testing the committed circuit stack
+
+Run `python -m pytest -q tests` from a clean checkout before starting the dashboard. All 15 tests passed on the committed source during this check. The simulator and gradient tests do not submit a hardware job or measure device noise.
