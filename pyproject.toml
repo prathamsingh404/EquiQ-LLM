@@ -23,7 +23,7 @@ classifiers = [
 dependencies = [
     "torch>=2.0.0",
     "pennylane>=0.40,<0.45",
-    "transformers>=4.38,<5",
+    "transformers==5.27.1",
     "datasets>=2.18.0",
     "qiskit[qasm3-import]>=2,<3",
     "qiskit-ibm-runtime>=0.40",

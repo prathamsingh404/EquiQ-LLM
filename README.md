@@ -172,3 +172,16 @@ EquiQ uses **64 trainable quantum parameters** across four injected modules. HPC
 ## Testing the committed circuit stack
 
 Run `python -m pytest -q tests` from a clean checkout before starting the dashboard. All 15 tests passed on the committed source during this check. The simulator and gradient tests do not submit a hardware job or measure device noise.
+
+## Held-out adapter comparison
+
+Use a fresh output directory and a complete set of seven trainable-state checkpoints from the same benchmark configuration. Run from the repository root with the GPT-Neo 125M backbone already cached. The first command evaluates 1,024 synthetic prompts from seed 271828. The second computes paired error differences against Classical-LoRA. It rejects mixed datasets, devices, Torch versions, and inconsistent target order.
+
+```bash
+python -m training.heldout --checkpoints checkpoints --out results/heldout --device cuda
+python -m training.paired_eval results/heldout
+```
+
+Use `--device cpu` for a separate CPU run. A negative difference favors the candidate. Each interval uses 5,000 paired bootstrap resamples over prompts, with seed 811. Intervals are pointwise and do not account for variability across training seeds. The synthetic workload does not establish performance on production telemetry.
+
+On the [1,024-prompt evaluation](docs/heldout-results.md), Classical-LoRA had the lowest mean absolute error (10.2132). EquiQ-LLM scored 10.7991. Its paired error increase was 0.5860, with a pointwise 95% interval of 0.3151 to 0.8462. All seven models explained little or none of the target variance.

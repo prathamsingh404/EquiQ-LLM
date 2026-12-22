@@ -1,7 +1,7 @@
 torch>=2.0
 pennylane>=0.40,<0.45
 pennylane-lightning
-transformers>=4.38,<5
+transformers==5.27.1
 datasets>=2.18
 accelerate
 scikit-learn
